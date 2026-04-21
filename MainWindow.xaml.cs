@@ -9,6 +9,7 @@ using System.Windows.Input;
 using System.Windows.Media;
 using Microsoft.Win32;
 using MySql.Data.MySqlClient;
+using ClosedXML.Excel;
 
 namespace MeretMarketManager;
 
@@ -23,6 +24,7 @@ public partial class MainWindow : Window
     readonly ObservableCollection<MeretItem> _allItems = new();
     MeretItem? _selectedItem;
     MeretItem? _editItem;
+    bool _hasChanges;
 
     // ── Item Names ──────────────────────────────
     Dictionary<int, string> _itemNames = new();  // id -> name
@@ -98,9 +100,10 @@ public partial class MainWindow : Window
                 {
                     case "DB_IP":         TxbDbHost.Text = v;  break;
                     case "DB_PORT":       TxbDbPort.Text = v;  break;
-                    case "DB_USER":        TxbDbUser.Text = v;  break;
+                    case "DB_USER":       TxbDbUser.Text = v;  break;
+                    case "DB_PASSWORD":   TxbDbPass.Password = v;  break;
                     case "DATA_DB_NAME":  TxbDbName.Text = v;  break;
-                    case "MERET_TABLE":    _tableName = v;       break;
+                    case "MERET_TABLE":   _tableName = v;       break;
                 }
             }
         }
@@ -322,6 +325,23 @@ public partial class MainWindow : Window
         catch { return null; }
     }
 
+    // ── Build preview JSON (does NOT write to DB) ──
+    string BuildPreviewJson()
+    {
+        var dict = new Dictionary<string, object?> { { "!", "meretMarket" } };
+        var entries = new Dictionary<string, object?>();
+        foreach (var item in _allItems.OrderBy(x => x.Id))
+        {
+            entries[item.Id.ToString()] = item.ToDict();
+        }
+        dict["Entries"] = entries;
+        return JsonSerializer.Serialize(dict, new JsonSerializerOptions
+        {
+            WriteIndented = true,
+            DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull
+        });
+    }
+
     // ── Save to DB ───────────────────────────────
     bool SaveToDb()
     {
@@ -332,13 +352,12 @@ public partial class MainWindow : Window
         }
         try
         {
-            // Build the JSON object - entries use consecutive index keys (0, 1, 2...)
+            // Build the JSON object - entry key must match item.Id (server uses key as item ID)
             var dict = new Dictionary<string, object?> { { "!", "meretMarket" } };
             var entries = new Dictionary<string, object?>();
-            int index = 0;
             foreach (var item in _allItems.OrderBy(x => x.Id))
             {
-                entries[$"{index++}"] = item.ToDict();
+                entries[item.Id.ToString()] = item.ToDict();
             }
             dict["Entries"] = entries;
 
@@ -361,6 +380,10 @@ public partial class MainWindow : Window
             }
             else
             {
+                _hasChanges = false;
+                MarkDirty(false);
+                foreach (var i in _allItems) i.IsStaged = false;
+                DgItems.Items.Refresh();
                 SetStatus($"已保存 {json.Length} bytes", true);
                 return true;
             }
@@ -375,30 +398,36 @@ public partial class MainWindow : Window
 
     void ApplyFilter()
     {
-        if (_allItems == null || TxbSearch == null || DgItems == null) return; // Not initialized yet
+        if (_allItems == null || TxbSearch == null || DgItems == null) return;
         
-        // Parse TabId filter from XAML ComboBox Tag (string to int)
-        int tabFilter = -1;
-        if (CmbTabFilter.SelectedItem is ComboBoxItem ci && ci.Tag != null)
+        // 用 CollectionViewSource 过滤，不替换 ItemsSource（保证勾选/删除正常工作）
+        var view = System.Windows.Data.CollectionViewSource.GetDefaultView(_allItems);
+        view.Filter = o =>
         {
-            int.TryParse(ci.Tag.ToString(), out tabFilter);
-            if (tabFilter == 0) tabFilter = -1; // "全部" has Tag="0", treat as no filter
-        }
-        var search = TxbSearch.Text.Trim();
-
-        IEnumerable<MeretItem> filtered = _allItems;
-        if (tabFilter > 0) filtered = filtered.Where(i => i.TabId == tabFilter);
-        if (!string.IsNullOrEmpty(search))
-        {
-            if (int.TryParse(search, out var nid))
-                filtered = filtered.Where(i => i.ItemId == nid || i.Id == nid || i.ParentId == nid);
-            else
-                filtered = filtered.Where(i =>
-                    (i.Banner?.Contains(search, StringComparison.OrdinalIgnoreCase) ?? false) ||
-                    (i.PromoName?.Contains(search, StringComparison.OrdinalIgnoreCase) ?? false));
-        }
-
-        DgItems.ItemsSource = filtered.ToList();
+            var item = (MeretItem)o;
+            
+            // TabId 过滤
+            int tabFilter = -1;
+            if (CmbTabFilter.SelectedItem is ComboBoxItem ci && ci.Tag != null)
+            {
+                int.TryParse(ci.Tag.ToString(), out tabFilter);
+                if (tabFilter == 0) tabFilter = -1;
+            }
+            if (tabFilter > 0 && item.TabId != tabFilter) return false;
+            
+            // 文本搜索
+            var search = TxbSearch.Text.Trim();
+            if (!string.IsNullOrEmpty(search))
+            {
+                if (int.TryParse(search, out var nid))
+                    return item.ItemId == nid || item.Id == nid || item.ParentId == nid;
+                else
+                    return (item.Banner?.Contains(search, StringComparison.OrdinalIgnoreCase) ?? false) ||
+                           (item.PromoName?.Contains(search, StringComparison.OrdinalIgnoreCase) ?? false);
+            }
+            return true;
+        };
+        view.Refresh();
     }
 
     // ── Filter events ────────────────────────────
@@ -484,14 +513,11 @@ public partial class MainWindow : Window
             foreach (var child in toRemove) _allItems.Remove(child);
         }
 
-        if (!SaveToDb())
-        {
-            MessageBox.Show("删除失败：无法保存到数据库", "错误", MessageBoxButton.OK, MessageBoxImage.Error);
-            return;
-        }
-        RefreshData();
+        _hasChanges = true;
+        MarkDirty(true);
+        // 不要调用 RefreshData()，否则会从数据库重新加载覆盖本地删除
         ApplyFilter();
-        MessageBox.Show($"已删除 {selectedItems.Count} 个商品", "完成", MessageBoxButton.OK, MessageBoxImage.Information);
+        SetStatus($"已删除 {selectedItems.Count} 个商品（点击 [应用] 保存到数据库）");
     }
 
     // ── Edit ────────────────────────────────────
@@ -518,7 +544,7 @@ public partial class MainWindow : Window
         TxbEditPrice.Text = item.Price.ToString();
         CmbEditCurrency.SelectedIndex = item.CurrencyType == 1 ? 0 : 1;
         TxbEditSalePrice.Text = item.SalePrice.ToString();
-        TxbEditSaleTag.Text = item.SaleTag.ToString();
+        CmbEditSaleTag.SelectedIndex = Math.Clamp(item.SaleTag, 0, 4);
         TxbEditSaleStart.Text = item.SaleStartTime > 0 ? item.SaleStartTime.ToString() : "";
         TxbEditSaleEnd.Text = item.SaleEndTime > 0 ? item.SaleEndTime.ToString() : "";
         TxbEditBanner.Text = item.Banner;
@@ -561,7 +587,7 @@ public partial class MainWindow : Window
             _editItem.Price = long.Parse(TxbEditPrice.Text);
             _editItem.CurrencyType = CmbEditCurrency.SelectedIndex == 0 ? 1 : 2;
             _editItem.SalePrice = long.Parse(TxbEditSalePrice.Text);
-            _editItem.SaleTag = int.Parse(TxbEditSaleTag.Text);
+            _editItem.SaleTag = GetComboTag(CmbEditSaleTag);
             _editItem.SaleStartTime = ParseTimestamp(TxbEditSaleStart.Text);
             _editItem.SaleEndTime = ParseTimestamp(TxbEditSaleEnd.Text);
             _editItem.Banner = TxbEditBanner.Text;
@@ -577,10 +603,11 @@ public partial class MainWindow : Window
             _editItem.Giftable = ChkEditGiftable.IsChecked ?? false;
             _editItem.ShowSaleTime = ChkEditShowSale.IsChecked ?? false;
 
-            if (!SaveToDb()) return;
-            RefreshData();
-            ApplyFilter();
-            MessageBox.Show("保存成功！", "成功", MessageBoxButton.OK, MessageBoxImage.Information);
+            _hasChanges = true;
+            MarkDirty(true);
+            _editItem!.IsStaged = true;
+            DgItems.Items.Refresh();
+            SetStatus("编辑已暂存（点击 [应用] 保存到数据库）");
         }
         catch (Exception ex)
         {
@@ -818,7 +845,7 @@ public partial class MainWindow : Window
             DurationInDays  = int.TryParse(TxbAddDuration.Text, out var dd) ? dd : 0,
             ParentId        = int.TryParse(TxbAddParentId.Text, out var pid) ? pid : 0,
             SalePrice       = long.TryParse(TxbAddSalePrice.Text, out var sp) ? sp : long.Parse(TxbAddPrice.Text),
-            SaleTag         = int.TryParse(TxbAddSaleTag.Text, out var st) ? st : 0,
+            SaleTag         = GetComboTag(CmbAddSaleTag),
             SaleStartTime   = ParseTimestamp(TxbAddSaleStart.Text),
             SaleEndTime     = ParseTimestamp(TxbAddSaleEnd.Text),
             Banner          = TxbAddBanner.Text,
@@ -836,22 +863,17 @@ public partial class MainWindow : Window
         };
 
         _allItems.Add(item);
-        if (!SaveToDb())
-        {
-            _allItems.Remove(item); // 回滚
-            return;
-        }
-        RefreshData();
-        ApplyFilter();
-
-        MessageBox.Show($"添加成功！自动分配 Id={id}\n\n若想指定 Id，请在【列表】页双击该行编辑，或先在添加表单指定。",
-                        "成功", MessageBoxButton.OK, MessageBoxImage.Information);
+        item.IsStaged = true;
+        _hasChanges = true;
+        MarkDirty(true);
+        DgItems.Items.Refresh(); // 刷新行样式以显示绿色
+        SetStatus($"已添加 Id={id}（点击 [应用] 保存到数据库）");
     }
 
     // ── Import / Export ─────────────────────────
     void BtnBrowseImport_Click(object sender, RoutedEventArgs e)
     {
-        var dlg = new OpenFileDialog { Filter = "CSV Files|*.csv|All Files|*.*", Title = "选择 CSV 文件" };
+        var dlg = new OpenFileDialog { Filter = "Excel/CSV Files|*.xlsx;*.csv|Excel Files|*.xlsx|CSV Files|*.csv|All Files|*.*", Title = "选择文件" };
         if (dlg.ShowDialog() == true) TxbImportPath.Text = dlg.FileName;
     }
 
@@ -860,72 +882,141 @@ public partial class MainWindow : Window
         if (!_connected) { MessageBox.Show("请先连接数据库"); return; }
         var path = TxbImportPath.Text;
         if (string.IsNullOrEmpty(path) || !File.Exists(path))
-        { MessageBox.Show("请先选择有效的 CSV 文件"); return; }
+        { MessageBox.Show("请先选择有效的文件"); return; }
 
         try
         {
-            var lines = File.ReadAllLines(path, Encoding.UTF8);
-            if (lines.Length < 2) { MessageBox.Show("CSV 文件内容为空"); return; }
-
-            var headers = ParseCsvLine(lines[0]).Select(h => h.ToLowerInvariant().Trim()).ToArray();
-            var h = headers.Select((name, idx) => (name, idx)).ToDictionary(x => x.name, x => x.idx);
-
             int added = 0, skipped = 0;
-            for (int i = 1; i < lines.Length; i++)
+            var ext = System.IO.Path.GetExtension(path).ToLowerInvariant();
+
+            if (ext == ".xlsx")
             {
-                var cols = ParseCsvLine(lines[i]);
-                if (cols.Length < 5) continue;
+                // Excel 导入
+                using var wb = new ClosedXML.Excel.XLWorkbook(path);
+                var ws = wb.Worksheet(1);
+                var range = ws.RangeUsed();
+                if (range == null) { MessageBox.Show("Excel 文件为空"); return; }
 
-                int id = GetInt(cols, h, "id", 0);
-                int itemId = GetInt(cols, h, "itemid", 0);
-                long price = GetLong(cols, h, "price", 0);
-                if (id == 0 || itemId == 0 || price == 0) { skipped++; continue; }
-                if (_allItems.Any(x => x.Id == id)) { skipped++; continue; }
-
-                var item = new MeretItem
+                // 读取表头
+                var headerRow = range.FirstRow();
+                var headers = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+                for (int c = 1; c <= range.ColumnCount(); c++)
                 {
-                    Id              = id,
-                    ItemId          = itemId,
-                    Price           = price,
-                    ParentId        = GetInt(cols, h, "parentid"),
-                    TabId           = GetInt(cols, h, "tabid", 10),
-                    Banner          = GetStr(cols, h, "banner"),
-                    BannerTag       = GetInt(cols, h, "bannertag"),
-                    Rarity          = GetInt(cols, h, "rarity", 1),
-                    Quantity        = GetInt(cols, h, "quantity", 1),
-                    BonusQuantity   = GetInt(cols, h, "bonusquantity"),
-                    DurationInDays  = GetInt(cols, h, "durationindays"),
-                    SaleTag         = GetInt(cols, h, "saletag"),
-                    CurrencyType    = GetInt(cols, h, "currencytype", 1),
-                    SalePrice       = GetLong(cols, h, "saleprice", price),
-                    SaleStartTime   = GetLong(cols, h, "salestarttime"),
-                    SaleEndTime     = GetLong(cols, h, "saleendtime"),
-                    JobRequirement  = GetInt(cols, h, "jobrequirement", 4095),
-                    RestockUnavailable = GetBool(cols, h, "restockunavailable"),
-                    RequireMinLevel = GetInt(cols, h, "requireminlevel"),
-                    RequireMaxLevel = GetInt(cols, h, "requiremaxlevel"),
-                    RequireAchievementId   = GetInt(cols, h, "requireachievementid"),
-                    RequireAchievementRank = GetInt(cols, h, "requireachievementrank"),
-                    PcCafe          = GetBool(cols, h, "pccafe"),
-                    Giftable        = GetBool(cols, h, "giftable"),
-                    ShowSaleTime    = GetBool(cols, h, "showsaletime"),
-                    PromoName       = GetStr(cols, h, "promoname"),
-                    PromoStartTime  = GetLong(cols, h, "promostarttime"),
-                    PromoEndTime    = GetLong(cols, h, "promoendtime"),
-                };
+                    var h = headerRow.Cell(c).GetString().Trim().ToLowerInvariant();
+                    headers[h] = c;
+                }
 
-                _allItems.Add(item);
-                added++;
+                // 逐行解析
+                for (int r = 2; r <= range.RowCount(); r++)
+                {
+                    var row = range.Row(r);
+                    int id = GetXlsxInt(row, headers, "id", 0);
+                    if (id == 0) id = GetXlsxInt(row, headers, "num", 0);  // 兜底：无 id 列时用 num
+                    int itemId = GetXlsxInt(row, headers, "itemid", 0);
+                    long price = GetXlsxLong(row, headers, "price", 0);
+                    if (id == 0 || itemId == 0) { skipped++; continue; }
+                    if (_allItems.Any(x => x.Id == id)) { skipped++; continue; }
+
+                    var item = new MeretItem
+                    {
+                        Id              = id,
+                        ItemId          = itemId,
+                        Price           = price,
+                        ParentId        = GetXlsxInt(row, headers, "parentid"),
+                        TabId           = GetXlsxInt(row, headers, "tabid", 10),
+                        Banner          = GetXlsxStr(row, headers, "banner"),
+                        BannerTag       = GetXlsxInt(row, headers, "bannertag"),
+                        Rarity          = GetXlsxInt(row, headers, "rarity", 1),
+                        Quantity        = GetXlsxInt(row, headers, "quantity", 1),
+                        BonusQuantity   = GetXlsxInt(row, headers, "bonusquantity"),
+                        DurationInDays  = GetXlsxInt(row, headers, "durationindays"),
+                        SaleTag         = GetXlsxInt(row, headers, "saletag"),
+                        CurrencyType    = GetXlsxInt(row, headers, "currencytype", 1),
+                        SalePrice       = GetXlsxLong(row, headers, "saleprice", price),
+                        SaleStartTime   = GetXlsxLong(row, headers, "salestarttime"),
+                        SaleEndTime     = GetXlsxLong(row, headers, "saleendtime"),
+                        JobRequirement  = GetXlsxInt(row, headers, "jobrequirement", 4095),
+                        RestockUnavailable = GetXlsxBool(row, headers, "restockunavailable"),
+                        RequireMinLevel = GetXlsxInt(row, headers, "requireminlevel"),
+                        RequireMaxLevel = GetXlsxInt(row, headers, "requiremaxlevel"),
+                        RequireAchievementId   = GetXlsxInt(row, headers, "requireachievementid"),
+                        RequireAchievementRank = GetXlsxInt(row, headers, "requireachievementrank"),
+                        PcCafe          = GetXlsxBool(row, headers, "pccafe"),
+                        Giftable        = GetXlsxBool(row, headers, "giftable"),
+                        ShowSaleTime    = GetXlsxBool(row, headers, "showsaletime"),
+                        PromoName       = GetXlsxStr(row, headers, "promoname"),
+                        PromoStartTime  = GetXlsxLong(row, headers, "promostarttime"),
+                        PromoEndTime    = GetXlsxLong(row, headers, "promoendtime"),
+                    };
+
+                    _allItems.Add(item);
+                    item.IsStaged = true;
+                    added++;
+                }
             }
-
-            if (!SaveToDb())
+            else
             {
-                MessageBox.Show("导入失败：无法保存到数据库", "错误", MessageBoxButton.OK, MessageBoxImage.Error);
-                return;
+                // CSV 导入
+                var lines = File.ReadAllLines(path, Encoding.UTF8);
+                if (lines.Length < 2) { MessageBox.Show("CSV 文件内容为空"); return; }
+
+                var headers = ParseCsvLine(lines[0]).Select(h => h.ToLowerInvariant().Trim()).ToArray();
+                var h = headers.Select((name, idx) => (name, idx)).ToDictionary(x => x.name, x => x.idx);
+
+                for (int i = 1; i < lines.Length; i++)
+                {
+                    var cols = ParseCsvLine(lines[i]);
+                    if (cols.Length < 5) continue;
+
+                    int id = GetInt(cols, h, "id", 0);
+                    if (id == 0) id = GetInt(cols, h, "num", 0);  // 兜底：无 id 列时用 num
+                    int itemId = GetInt(cols, h, "itemid", 0);
+                    long price = GetLong(cols, h, "price", 0);
+                    if (id == 0 || itemId == 0) { skipped++; continue; }
+                    if (_allItems.Any(x => x.Id == id)) { skipped++; continue; }
+
+                    var item = new MeretItem
+                    {
+                        Id              = id,
+                        ItemId          = itemId,
+                        Price           = price,
+                        ParentId        = GetInt(cols, h, "parentid"),
+                        TabId           = GetInt(cols, h, "tabid", 10),
+                        Banner          = GetStr(cols, h, "banner"),
+                        BannerTag       = GetInt(cols, h, "bannertag"),
+                        Rarity          = GetInt(cols, h, "rarity", 1),
+                        Quantity        = GetInt(cols, h, "quantity", 1),
+                        BonusQuantity   = GetInt(cols, h, "bonusquantity"),
+                        DurationInDays  = GetInt(cols, h, "durationindays"),
+                        SaleTag         = GetInt(cols, h, "saletag"),
+                        CurrencyType    = GetInt(cols, h, "currencytype", 1),
+                        SalePrice       = GetLong(cols, h, "saleprice", price),
+                        SaleStartTime   = GetLong(cols, h, "salestarttime"),
+                        SaleEndTime     = GetLong(cols, h, "saleendtime"),
+                        JobRequirement  = GetInt(cols, h, "jobrequirement", 4095),
+                        RestockUnavailable = GetBool(cols, h, "restockunavailable"),
+                        RequireMinLevel = GetInt(cols, h, "requireminlevel"),
+                        RequireMaxLevel = GetInt(cols, h, "requiremaxlevel"),
+                        RequireAchievementId   = GetInt(cols, h, "requireachievementid"),
+                        RequireAchievementRank = GetInt(cols, h, "requireachievementrank"),
+                        PcCafe          = GetBool(cols, h, "pccafe"),
+                        Giftable        = GetBool(cols, h, "giftable"),
+                        ShowSaleTime    = GetBool(cols, h, "showsaletime"),
+                        PromoName       = GetStr(cols, h, "promoname"),
+                        PromoStartTime  = GetLong(cols, h, "promostarttime"),
+                        PromoEndTime    = GetLong(cols, h, "promoendtime"),
+                    };
+
+                    _allItems.Add(item);
+                    item.IsStaged = true;
+                    added++;
+                }
             }
-            RefreshData();
-            ApplyFilter();
-            MessageBox.Show($"导入完成：新增 {added} 条，跳过 {skipped} 条", "导入结果", MessageBoxButton.OK, MessageBoxImage.Information);
+
+            _hasChanges = true;
+            MarkDirty(true);
+            DgItems.Items.Refresh();
+            SetStatus($"导入完成：新增 {added} 条，跳过 {skipped} 条（点击 [应用] 保存到数据库）");
         }
         catch (Exception ex)
         {
@@ -935,7 +1026,7 @@ public partial class MainWindow : Window
 
     void BtnBrowseExport_Click(object sender, RoutedEventArgs e)
     {
-        var dlg = new SaveFileDialog { Filter = "CSV Files|*.csv", Title = "导出 CSV", FileName = "shop_export.csv" };
+        var dlg = new SaveFileDialog { Filter = "Excel Files|*.xlsx|CSV Files|*.csv", Title = "导出", FileName = "shop_export.xlsx" };
         if (dlg.ShowDialog() == true) TxbExportPath.Text = dlg.FileName;
     }
 
@@ -947,23 +1038,100 @@ public partial class MainWindow : Window
 
         try
         {
-            var headers = "Id,ParentId,TabId,Banner,BannerTag,ItemId,Rarity,Quantity,BonusQuantity,DurationInDays,SaleTag,CurrencyType,Price,SalePrice,SaleStartTime,SaleEndTime,JobRequirement,RestockUnavailable,RequireMinLevel,RequireMaxLevel,RequireAchievementId,RequireAchievementRank,PcCafe,Giftable,ShowSaleTime,PromoName,PromoStartTime,PromoEndTime";
-            var lines = new List<string> { headers };
-            foreach (var item in _allItems.OrderBy(i => i.Id))
-            {
-                lines.Add($"{item.Id},{item.ParentId},{item.TabId},\"{item.Banner}\",{item.BannerTag},{item.ItemId},{item.Rarity},{item.Quantity},{item.BonusQuantity},{item.DurationInDays},{item.SaleTag},{item.CurrencyType},{item.Price},{item.SalePrice},{item.SaleStartTime},{item.SaleEndTime},{item.JobRequirement},{item.RestockUnavailable},{item.RequireMinLevel},{item.RequireMaxLevel},{item.RequireAchievementId},{item.RequireAchievementRank},{item.PcCafe},{item.Giftable},{item.ShowSaleTime},\"{item.PromoName}\",{item.PromoStartTime},{item.PromoEndTime}");
-            }
+            var ext = System.IO.Path.GetExtension(path).ToLowerInvariant();
 
-            // UTF-8 with BOM for Excel compatibility
-            var utf8Bom = new UTF8Encoding(true);
-            File.WriteAllLines(path, lines, utf8Bom);
-            MessageBox.Show($"导出成功：{_allItems.Count} 条商品\n路径：{path}", "导出完成", MessageBoxButton.OK, MessageBoxImage.Information);
+            if (ext == ".xlsx")
+            {
+                // Excel 导出 - 按用户示例字段顺序
+                using var wb = new ClosedXML.Excel.XLWorkbook();
+                var ws = wb.Worksheets.Add("商品列表");
+
+                // 表头：num + 28字段
+                var headers = new[] { "num", "Id", "Price", "TabId", "Banner", "ItemId", "PcCafe", "Rarity", "SaleTag", "Giftable", "ParentId", "Quantity", "BannerTag", "PromoName", "SalePrice", "SaleEndTime", "CurrencyType", "PromoEndTime", "ShowSaleTime", "BonusQuantity", "SaleStartTime", "DurationInDays", "JobRequirement", "PromoStartTime", "RequireMaxLevel", "RequireMinLevel", "RestockUnavailable", "RequireAchievementId", "RequireAchievementRank" };
+                for (int c = 0; c < headers.Length; c++)
+                    ws.Cell(1, c + 1).Value = headers[c];
+
+                // 表头样式
+                var headerRange = ws.Range(1, 1, 1, headers.Length);
+                headerRange.Style.Fill.BackgroundColor = ClosedXML.Excel.XLColor.FromHtml("#2d5a3d");
+                headerRange.Style.Font.FontColor = ClosedXML.Excel.XLColor.White;
+                headerRange.Style.Font.Bold = true;
+
+                // 数据行
+                int row = 2;
+                foreach (var item in _allItems.OrderBy(i => i.Id))
+                {
+                    ws.Cell(row, 1).Value = item.Id;  // num = JSON key
+                    ws.Cell(row, 2).Value = item.Id;
+                    ws.Cell(row, 3).Value = item.Price;
+                    ws.Cell(row, 4).Value = item.TabId;
+                    ws.Cell(row, 5).Value = item.Banner;
+                    ws.Cell(row, 6).Value = item.ItemId;
+                    ws.Cell(row, 7).Value = item.PcCafe;
+                    ws.Cell(row, 8).Value = item.Rarity;
+                    ws.Cell(row, 9).Value = item.SaleTag;
+                    ws.Cell(row, 10).Value = item.Giftable;
+                    ws.Cell(row, 11).Value = item.ParentId;
+                    ws.Cell(row, 12).Value = item.Quantity;
+                    ws.Cell(row, 13).Value = item.BannerTag;
+                    ws.Cell(row, 14).Value = item.PromoName;
+                    ws.Cell(row, 15).Value = item.SalePrice;
+                    ws.Cell(row, 16).Value = item.SaleEndTime;
+                    ws.Cell(row, 17).Value = item.CurrencyType;
+                    ws.Cell(row, 18).Value = item.PromoEndTime;
+                    ws.Cell(row, 19).Value = item.ShowSaleTime;
+                    ws.Cell(row, 20).Value = item.BonusQuantity;
+                    ws.Cell(row, 21).Value = item.SaleStartTime;
+                    ws.Cell(row, 22).Value = item.DurationInDays;
+                    ws.Cell(row, 23).Value = item.JobRequirement;
+                    ws.Cell(row, 24).Value = item.PromoStartTime;
+                    ws.Cell(row, 25).Value = item.RequireMaxLevel;
+                    ws.Cell(row, 26).Value = item.RequireMinLevel;
+                    ws.Cell(row, 27).Value = item.RestockUnavailable;
+                    ws.Cell(row, 28).Value = item.RequireAchievementId;
+                    ws.Cell(row, 29).Value = item.RequireAchievementRank;
+                    row++;
+                }
+
+                // 自动列宽
+                ws.Columns().AdjustToContents();
+
+                wb.SaveAs(path);
+                MessageBox.Show($"导出成功：{_allItems.Count} 条商品\n路径：{path}", "导出完成", MessageBoxButton.OK, MessageBoxImage.Information);
+            }
+            else
+            {
+                // CSV 导出
+                var headers = "num,Id,Price,TabId,Banner,ItemId,PcCafe,Rarity,SaleTag,Giftable,ParentId,Quantity,BannerTag,PromoName,SalePrice,SaleEndTime,CurrencyType,PromoEndTime,ShowSaleTime,BonusQuantity,SaleStartTime,DurationInDays,JobRequirement,PromoStartTime,RequireMaxLevel,RequireMinLevel,RestockUnavailable,RequireAchievementId,RequireAchievementRank";
+                var lines = new List<string> { headers };
+                foreach (var item in _allItems.OrderBy(i => i.Id))
+                {
+                    lines.Add($"{item.Id},{item.Id},{item.Price},{item.TabId},\"{item.Banner}\",{item.ItemId},{item.PcCafe},{item.Rarity},{item.SaleTag},{item.Giftable},{item.ParentId},{item.Quantity},{item.BannerTag},\"{item.PromoName}\",{item.SalePrice},{item.SaleEndTime},{item.CurrencyType},{item.PromoEndTime},{item.ShowSaleTime},{item.BonusQuantity},{item.SaleStartTime},{item.DurationInDays},{item.JobRequirement},{item.PromoStartTime},{item.RequireMaxLevel},{item.RequireMinLevel},{item.RestockUnavailable},{item.RequireAchievementId},{item.RequireAchievementRank}");
+                }
+
+                var utf8Bom = new UTF8Encoding(true);
+                File.WriteAllLines(path, lines, utf8Bom);
+                MessageBox.Show($"导出成功：{_allItems.Count} 条商品\n路径：{path}", "导出完成", MessageBoxButton.OK, MessageBoxImage.Information);
+            }
         }
         catch (Exception ex)
         {
             MessageBox.Show("导出失败: " + ex.Message, "错误", MessageBoxButton.OK, MessageBoxImage.Error);
         }
     }
+
+    // ── XLSX helpers ─────────────────────────────
+    static int GetXlsxInt(IXLRangeRow row, Dictionary<string, int> headers, string key, int def = 0)
+        => headers.TryGetValue(key, out var c) && int.TryParse(row.Cell(c).GetString(), out var v) ? v : def;
+
+    static long GetXlsxLong(IXLRangeRow row, Dictionary<string, int> headers, string key, long def = 0)
+        => headers.TryGetValue(key, out var c) && long.TryParse(row.Cell(c).GetString(), out var v) ? v : def;
+
+    static string GetXlsxStr(IXLRangeRow row, Dictionary<string, int> headers, string key)
+        => headers.TryGetValue(key, out var c) ? row.Cell(c).GetString().Trim() : "";
+
+    static bool GetXlsxBool(IXLRangeRow row, Dictionary<string, int> headers, string key)
+        => headers.TryGetValue(key, out var c) && bool.TryParse(row.Cell(c).GetString(), out var v) && v;
 
     // ── Combo helper ─────────────────────────────
     static int GetComboTag(ComboBox cmb)
@@ -1025,6 +1193,57 @@ public partial class MainWindow : Window
 
     static bool GetBool(string[] cols, Dictionary<string, int> h, string key)
         => h.TryGetValue(key, out var idx) && idx < cols.Length && bool.TryParse(cols[idx], out var v) && v;
+
+    // ── Apply changes to DB ──────────────────────
+    void BtnApply_Click(object sender, RoutedEventArgs e)
+    {
+        if (!_hasChanges)
+        {
+            MessageBox.Show("没有需要保存的修改", "提示", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+        if (SaveToDb())
+        {
+            MessageBox.Show("已成功应用到数据库！", "成功", MessageBoxButton.OK, MessageBoxImage.Information);
+        }
+    }
+
+    // ── Dirty indicator ─────────────────────────
+    void MarkDirty(bool dirty)
+    {
+        _hasChanges = dirty;
+        if (BtnApply != null)
+        {
+            BtnApply.Content = dirty ? "应用 *" : "应用";
+            BtnApply.IsEnabled = dirty || true; // always enabled for preview refresh
+        }
+        // Update XML preview if visible
+        if (_xmlPreviewVisible) UpdateXmlPreview();
+    }
+
+    // ── XML Preview ─────────────────────────────
+    bool _xmlPreviewVisible;
+
+    void BtnToggleXmlPreview_Click(object sender, RoutedEventArgs e)
+    {
+        _xmlPreviewVisible = !_xmlPreviewVisible;
+        XmlPreviewPanel.Visibility = _xmlPreviewVisible ? Visibility.Visible : Visibility.Collapsed;
+        BtnToggleXmlPreview.Content = _xmlPreviewVisible ? "▲ 隐藏预览" : "▼ XML 预览";
+        if (_xmlPreviewVisible) UpdateXmlPreview();
+    }
+
+    void UpdateXmlPreview()
+    {
+        if (TxbXmlPreview == null) return;
+        try
+        {
+            TxbXmlPreview.Text = BuildPreviewJson();
+        }
+        catch (Exception ex)
+        {
+            TxbXmlPreview.Text = "生成预览失败: " + ex.Message;
+        }
+    }
 
     // ── Menu Event Handlers ───────────────────────
     void BtnMenuMarket_Click(object sender, RoutedEventArgs e)
@@ -1092,6 +1311,7 @@ public partial class MainWindow : Window
 public class MeretItem
 {
     public bool IsSelected { get; set; }
+    public bool IsStaged { get; set; }  // true = 未保存到数据库的新增/修改
     public int Id { get; set; }
     public int ParentId { get; set; }
     public int TabId { get; set; }
@@ -1123,36 +1343,47 @@ public class MeretItem
 
     public string SaleStartStr => SaleStartTime > 0 ? SaleStartTime.ToString() : "-";
     public string SaleEndStr => SaleEndTime > 0 ? SaleEndTime.ToString() : "-";
-
-    public Dictionary<string, object?> ToDict() => new()
+    public string SaleTagStr => SaleTag switch
     {
-        ["Id"]              = Id,
-        ["ParentId"]        = ParentId,
-        ["TabId"]           = TabId,
-        ["Banner"]          = Banner,
-        ["BannerTag"]       = BannerTag,
-        ["ItemId"]          = ItemId,
-        ["Rarity"]          = Rarity,
-        ["Quantity"]        = Quantity,
-        ["BonusQuantity"]   = BonusQuantity,
-        ["DurationInDays"]  = DurationInDays,
-        ["SaleTag"]         = SaleTag,
-        ["CurrencyType"]    = CurrencyType,
-        ["Price"]           = Price,
-        ["SalePrice"]       = SalePrice,
-        ["SaleStartTime"]   = SaleStartTime,
-        ["SaleEndTime"]     = SaleEndTime,
-        ["JobRequirement"]  = JobRequirement,
-        ["RestockUnavailable"] = RestockUnavailable,
-        ["RequireMinLevel"] = RequireMinLevel,
-        ["RequireMaxLevel"] = RequireMaxLevel,
-        ["RequireAchievementId"]   = RequireAchievementId,
-        ["RequireAchievementRank"] = RequireAchievementRank,
-        ["PcCafe"]          = PcCafe,
-        ["Giftable"]        = Giftable,
-        ["ShowSaleTime"]    = ShowSaleTime,
-        ["PromoName"]       = PromoName,
-        ["PromoStartTime"]  = PromoStartTime,
-        ["PromoEndTime"]    = PromoEndTime,
+        1 => "新",
+        2 => "HOT",
+        3 => "活动",
+        4 => "折扣",
+        _ => ""
     };
+
+    // 所有字段都写，只有 Banner/PromoName 为空时不写
+    public Dictionary<string, object?> ToDict()
+    {
+        var d = new Dictionary<string, object?>();
+        d["Id"] = Id;
+        d["Price"] = Price;
+        d["TabId"] = TabId;
+        d["Banner"] = Banner ?? ""; // 必须写入，null 时用空字符串（避免服务器反序列化空引用）
+        d["ItemId"] = ItemId;
+        d["PcCafe"] = PcCafe;
+        d["Rarity"] = Rarity;
+        d["SaleTag"] = SaleTag;
+        d["Giftable"] = Giftable;
+        d["ParentId"] = ParentId;
+        d["Quantity"] = Quantity;
+        d["BannerTag"] = BannerTag;
+        d["PromoName"] = PromoName ?? ""; // 必须写入，null 时用空字符串（避免服务器反序列化空引用）
+        d["SalePrice"] = SalePrice;
+        d["SaleEndTime"] = SaleEndTime;
+        d["CurrencyType"] = CurrencyType;
+        d["PromoEndTime"] = PromoEndTime;
+        d["ShowSaleTime"] = ShowSaleTime;
+        d["BonusQuantity"] = BonusQuantity;
+        d["SaleStartTime"] = SaleStartTime;
+        d["DurationInDays"] = DurationInDays;
+        d["JobRequirement"] = JobRequirement;
+        d["PromoStartTime"] = PromoStartTime;
+        d["RequireMaxLevel"] = RequireMaxLevel;
+        d["RequireMinLevel"] = RequireMinLevel;
+        d["RestockUnavailable"] = RestockUnavailable;
+        d["RequireAchievementId"] = RequireAchievementId;
+        d["RequireAchievementRank"] = RequireAchievementRank;
+        return d;
+    }
 }

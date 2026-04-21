@@ -11,6 +11,7 @@ MapleStory 2 private server database management tool.
   - 添加商品 / Add Items
   - 编辑商品 / Edit Items
   - 导入/导出 CSV / Import/Export CSV
+  - 可以搭配itemname.xml自动填充使用 / itemname.xml to AUTOimport
 
 ## 技术栈 Tech Stack
 

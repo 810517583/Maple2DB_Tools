@@ -2,10 +2,20 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Maple2DB — 服务器管理"
-        Height="720" Width="1100"
+        Height="800" Width="1100"
         MinHeight="600" MinWidth="900"
         Background="{StaticResource BgDark}"
         WindowStartupLocation="CenterScreen">
+
+    <Window.Resources>
+        <Style x:Key="StagedRowStyle" TargetType="DataGridRow" BasedOn="{StaticResource {x:Type DataGridRow}}">
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding IsStaged}" Value="True">
+                    <Setter Property="Background" Value="#dcfce7"/>
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+    </Window.Resources>
 
     <Grid>
         <Grid.RowDefinitions>
@@ -13,6 +23,7 @@
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
+            <RowDefinition MaxHeight="350" Height="Auto"/>
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
 
@@ -170,7 +181,8 @@
                     <ScrollViewer Grid.Row="1" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto">
                         <DataGrid x:Name="DgItems" SelectionChanged="DgItems_SelectionChanged"
                                   MouseDoubleClick="DgItems_DoubleClick"
-                                  CanUserResizeColumns="True">
+                                  CanUserResizeColumns="True"
+                                  RowStyle="{StaticResource StagedRowStyle}">
                             <DataGrid.Columns>
                                 <DataGridTemplateColumn Width="40">
                                     <DataGridTemplateColumn.HeaderTemplate>
@@ -196,7 +208,7 @@
                                 <DataGridTextColumn Header="TabId"     Binding="{Binding TabId}"           Width="55"  IsReadOnly="True"/>
                                 <DataGridTextColumn Header="ParentId"  Binding="{Binding ParentId}"         Width="70"  IsReadOnly="True"/>
                                 <DataGridTextColumn Header="Duration"  Binding="{Binding DurationInDays}"   Width="65"  IsReadOnly="True"/>
-                                <DataGridTextColumn Header="SaleTag"   Binding="{Binding SaleTag}"         Width="55"  IsReadOnly="True"/>
+                                <DataGridTextColumn Header="SaleTag"   Binding="{Binding SaleTagStr}"      Width="55"  IsReadOnly="True"/>
                                 <DataGridTextColumn Header="Banner"    Binding="{Binding Banner}"          Width="120" IsReadOnly="True"/>
                                 <DataGridTextColumn Header="PromoName" Binding="{Binding PromoName}"       Width="120" IsReadOnly="True"/>
                                 <DataGridCheckBoxColumn Header="NoRestock" Binding="{Binding RestockUnavailable}" Width="80" IsReadOnly="True"/>
@@ -339,7 +351,13 @@
                             <TextBox x:Name="TxbAddSalePrice" Width="Auto" Text="0"/>
 
                             <Label Content="SaleTag"/>
-                            <TextBox x:Name="TxbAddSaleTag" Width="Auto" Text="0"/>
+                            <ComboBox x:Name="CmbAddSaleTag" Width="Auto" SelectedIndex="0">
+                                <ComboBoxItem Content="无 (0)" Tag="0"/>
+                                <ComboBoxItem Content="新 (1)" Tag="1"/>
+                                <ComboBoxItem Content="HOT (2)" Tag="2"/>
+                                <ComboBoxItem Content="活动 (3)" Tag="3"/>
+                                <ComboBoxItem Content="折扣 (4)" Tag="4"/>
+                            </ComboBox>
 
                             <Label Content="SaleStart (YYYYMMDD，如20260101，留空=现在开始)"/>
                             <TextBox x:Name="TxbAddSaleStart" Width="Auto" Text="1726502400"/>
@@ -511,7 +529,13 @@
                         <TextBox x:Name="TxbEditSalePrice" Width="Auto"/>
 
                         <Label Content="SaleTag"/>
-                        <TextBox x:Name="TxbEditSaleTag" Width="Auto"/>
+                        <ComboBox x:Name="CmbEditSaleTag" Width="Auto">
+                            <ComboBoxItem Content="无 (0)" Tag="0"/>
+                            <ComboBoxItem Content="新 (1)" Tag="1"/>
+                            <ComboBoxItem Content="HOT (2)" Tag="2"/>
+                            <ComboBoxItem Content="活动 (3)" Tag="3"/>
+                            <ComboBoxItem Content="折扣 (4)" Tag="4"/>
+                        </ComboBox>
 
                         <Label Content="SaleStart (YYYYMMDD)"/>
                         <TextBox x:Name="TxbEditSaleStart" Width="Auto"/>
@@ -623,12 +647,43 @@
             </TabItem>
         </TabControl>
 
+        <!-- XML Preview Panel (collapsible) -->
+        <Grid x:Name="XmlPreviewPanel" Grid.Row="4" Visibility="Collapsed" Background="#1a1a2e" MaxHeight="350">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="28"/>
+                <RowDefinition Height="*"/>
+            </Grid.RowDefinitions>
+            <Border Grid.Row="0" Background="#252540" Padding="8,0">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Text="JSON 预览" Foreground="#a0a0c0" FontSize="12" VerticalAlignment="Center"/>
+                    <Button Grid.Column="1" Content="✕ 关闭" Background="Transparent" Foreground="#888" 
+                            FontSize="11" BorderThickness="0" Padding="8,0"
+                            Click="BtnToggleXmlPreview_Click"
+                            Cursor="Hand"/>
+                </Grid>
+            </Border>
+            <TextBox Grid.Row="1" x:Name="TxbXmlPreview" 
+                     IsReadOnly="True" 
+                     FontFamily="Consolas, Courier New" FontSize="12"
+                     Foreground="#e0e0e0" Background="#1e1e1e"
+                     BorderThickness="0" Padding="8"
+                     VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto"
+                     TextWrapping="NoWrap"
+                     AcceptsReturn="True"/>
+        </Grid>
+
         <!-- Bottom Status Bar -->
-        <Border Grid.Row="4" Background="{StaticResource BgMid}" Padding="16,8">
+        <Border Grid.Row="5" Background="{StaticResource BgMid}" Padding="16,8">
             <Grid>
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto"/>
                     <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="Auto"/>
                     <ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
 
@@ -637,8 +692,18 @@
                     <TextBlock x:Name="TxtStatus" Text="未连接" VerticalAlignment="Center"/>
                 </StackPanel>
 
-                <TextBlock Grid.Column="2" x:Name="TxtItemCount" Text="0 items" VerticalAlignment="Center"
-                           Foreground="{StaticResource TextSecondary}"/>
+                <StackPanel Grid.Column="2" Orientation="Horizontal" Margin="0,0,12,0">
+                    <Button x:Name="BtnToggleXmlPreview" Content="▼ XML 预览" 
+                            Style="{StaticResource BtnSecondary}" Width="100" Height="28" FontSize="12"
+                            Click="BtnToggleXmlPreview_Click"/>
+                </StackPanel>
+
+                <Button x:Name="BtnApply" Grid.Column="3" Content="应用" Style="{StaticResource BtnPrimary}" 
+                        Width="80" Height="28" FontSize="13" FontWeight="Bold"
+                        Click="BtnApply_Click"/>
+
+                <TextBlock Grid.Column="4" x:Name="TxtItemCount" Text="0 items" VerticalAlignment="Center"
+                           Foreground="{StaticResource TextSecondary}" Margin="12,0,0,0"/>
             </Grid>
         </Border>
     </Grid>
