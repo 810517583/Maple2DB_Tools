@@ -158,118 +158,16 @@ public partial class MainWindow : Window
 
     void ApplyLanguage()
     {
-        IsEnglish = _isEnglish;
 
-        // ── 动态/需要特殊处理的元素 ──
-        BtnLang.Content = _isEnglish ? "中" : "EN";
-        BtnConnect.Content = _connected
-            ? (_isEnglish ? "Disconnect" : "断开")
-            : (_isEnglish ? "Connect" : "连接");
         TxbSearchLabel.Text = _isEnglish ? "Search:" : "搜索:";
 
-        // TabItem.Header 不在逻辑树遍历范围内，单独处理
-        TabList.Header  = _isEnglish ? "Item List"     : "商品列表";
-        TabAdd.Header   = _isEnglish ? "Add Item"      : "添加商品";
-        TabEdit.Header  = _isEnglish ? "Edit Item"     : "编辑商品";
         TabImport.Header = _isEnglish ? "Import/Export" : "导入导出";
 
-        // 状态栏
-        if (!_connected) SetStatus(_isEnglish ? "Disconnected" : "未连接");
 
-        // 刷新 DataGrid 以更新计算属性（CurrencyTypeStr 等）
-        DgItems.Items.Refresh();
 
-        // 窗口标题
-        Title = _isEnglish ? "Maple2DB — Server Manager" : "Maple2DB — 服务器管理";
-
-        // TabId 下拉（Tag 匹配，不走树遍历）
-        UpdateTabIdComboBoxes();
-
-        // ── 逻辑树遍历，批量翻译所有静态文本 ──
-        var pairs = new (string Zh, string En)[]
         {
-            // 一级菜单
-            ("市场", "Market"),
-            ("用户管理", "Users"),
-            ("更多", "More"),
-            // 二级菜单（用户）
-            ("用户列表", "User List"),
-            ("添加用户", "Add User"),
-            // 区块标题
-            ("基本信息", "Basic Info"),
-            ("价格与促销", "Price & Promo"),
-            ("购买限制", "Purchase Limits"),
-            // 按钮
-            ("刷新", "Refresh"),
-            ("删除选中", "Delete"),
-            ("编辑选中", "Edit"),
-            ("保存修改", "Save"),
-            ("浏览...", "Browse..."),
-            ("导入", "Import"),
-            ("导出", "Export"),
-            // 导入导出标签
-            ("导入 CSV:", "Import CSV:"),
-            ("导出 CSV:", "Export CSV:"),
-            // Label（带中文备注的）
-            ("Name (搜索自动填充)", "Name (auto-fill)"),
-            ("Price (蓝钻) *", "Price (Meret) *"),
-            ("Duration (天，0=永久)", "Duration (days, 0=perm)"),
-            ("ParentId (用于礼包组合)", "ParentId (bundles)"),
-            ("SalePrice (促销价，为0则不促销)", "SalePrice (0=no promo)"),
-            ("SaleStart (YYYYMMDD，如20260101，留空=现在开始)", "SaleStart (YYYYMMDD, blank=now)"),
-            ("SaleEnd (YYYYMMDD，如20261231，留空=永久)", "SaleEnd (YYYYMMDD, blank=forever)"),
-            ("Banner 标签", "Banner Label"),
-            ("PromoName (促销名称)", "PromoName"),
-            ("PromoStart / PromoEnd (YYYYMMDD)", "PromoStart / PromoEnd (YYYYMMDD)"),
-            ("JobRequirement (十六进制，如FFF=全职业)", "JobReq (hex, FFF=all)"),
-            ("Duration (天)", "Duration (days)"),
-            ("JobReq (十六进制)", "JobReq (hex)"),
-            // ComboBox — 品质
-            ("普通 (1)", "Common (1)"),
-            ("稀有 (2)", "Rare (2)"),
-            ("史诗 (3)", "Epic (3)"),
-            ("传说 (4)", "Legendary (4)"),
-            ("神话 (5)", "Mythic (5)"),
-            // ComboBox — 货币
-            ("蓝钻 (1)", "Meret (1)"),
-            ("红钻 (2)", "Red Meret (2)"),
-            // CheckBox
-            ("RestockUnavailable (不复刻)", "RestockUnavailable"),
-            ("PcCafe (网吧专属)", "PcCafe"),
-            ("Giftable (可赠送)", "Giftable"),
-            ("ShowSaleTime (显示促销时间)", "ShowSaleTime"),
-        };
-
-        var map = _isEnglish
-            ? pairs.ToDictionary(p => p.Zh, p => p.En, StringComparer.Ordinal)
-            : pairs.ToDictionary(p => p.En, p => p.Zh, StringComparer.Ordinal);
-
-        WalkLogicalTree(this, map);
-    }
-
-    /// <summary>
-    /// 递归遍历逻辑树，按翻译字典替换 TextBlock / Label / Button / ComboBoxItem / CheckBox 的文本。
-    /// </summary>
-    static void WalkLogicalTree(DependencyObject parent, Dictionary<string, string> map)
-    {
-        foreach (var child in LogicalTreeHelper.GetChildren(parent))
-        {
-            if (child is not DependencyObject dep) continue;
-            switch (dep)
-            {
-                case TextBlock tb when !string.IsNullOrEmpty(tb.Text) && map.TryGetValue(tb.Text, out var tv):
-                    tb.Text = tv; break;
-                case Label lbl when lbl.Content is string ls && map.TryGetValue(ls, out var lv):
-                    lbl.Content = lv; break;
-                case Button btn when btn.Content is string bs && map.TryGetValue(bs, out var bv):
-                    btn.Content = bv; break;
-                case ComboBoxItem cbi when cbi.Content is string cs && map.TryGetValue(cs, out var cv):
-                    cbi.Content = cv; break;
-                case CheckBox chk when chk.Content is string cks && map.TryGetValue(cks, out var ckv):
-                    chk.Content = ckv; break;
-            }
-            WalkLogicalTree(dep, map);
         }
+
     }
 
     void UpdateTabIdComboBoxes()
@@ -1223,9 +1121,6 @@ public class MeretItem
     public long PromoStartTime { get; set; }
     public long PromoEndTime { get; set; }
 
-    public string CurrencyTypeStr => MainWindow.IsEnglish
-        ? CurrencyType switch { 1 => "Meret", 2 => "Red Meret", _ => CurrencyType.ToString() }
-        : CurrencyType switch { 1 => "蓝钻", 2 => "红钻", _ => CurrencyType.ToString() };
     public string SaleStartStr => SaleStartTime > 0 ? SaleStartTime.ToString() : "-";
     public string SaleEndStr => SaleEndTime > 0 ? SaleEndTime.ToString() : "-";
 
